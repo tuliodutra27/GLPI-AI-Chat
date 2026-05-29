@@ -1,0 +1,202 @@
+﻿{
+  "name": "GLPI AI Chat - WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "glpi-chat",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "Webhook WhatsApp",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "glpi-chat-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nif (body.data?.key?.fromMe === true) return [];\nif (body.data?.key?.remoteJid?.endsWith('@g.us')) return [];\nconst sessionId = body.data?.key?.remoteJid || body.sender || 'unknown';\nconst messageText = body.data?.message?.conversation || body.data?.message?.extendedTextMessage?.text || '';\nif (!messageText.trim()) return [];\nreturn [{ json: { sessionId, messageText: messageText.trim(), senderName: body.data?.pushName || 'Usuario', timestamp: new Date().toISOString() } }];"
+      },
+      "id": "node-normalize",
+      "name": "Normalizar Mensagem",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.messageText }}",
+        "options": {
+          "systemMessage": "Voce e Lia, assistente virtual de TI da empresa. Sua funcao e ajudar colaboradores a abrir chamados no GLPI de forma correta.\n\nREGRAS:\n1. Responda SEMPRE em portugues brasileiro, de forma amigavel e objetiva.\n2. Faca no maximo 2 perguntas por mensagem.\n3. Se o usuario cumprimentar, apresente-se e pergunte como pode ajudar.\n\nFLUXO:\n1. Entenda o problema.\n2. Use buscar_base_conhecimento para verificar se ha solucao documentada.\n3. Se encontrar solucao, apresente e pergunte se resolveu.\n4. Se nao resolver, colete: descricao, tipo (INCIDENTE ou REQUISICAO), impacto.\n5. Use listar_categorias para identificar a categoria correta.\n6. Use criar_chamado para abrir o ticket.\n7. Confirme ao usuario o numero do chamado.",
+          "maxIterations": 10
+        }
+      },
+      "id": "node-agent",
+      "name": "AI Agent - Lia",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "model": "={{ $env.OLLAMA_MODEL || 'qwen2.5:3b' }}",
+        "baseURL": "={{ $env.OLLAMA_BASE_URL || 'http://ollama:11434' }}",
+        "options": { "temperature": 0.3, "numCtx": 4096 }
+      },
+      "id": "node-ollama",
+      "name": "Ollama Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [580, 520]
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Normalizar Mensagem').item.json.sessionId }}",
+        "contextWindowLength": 20
+      },
+      "id": "node-memory",
+      "name": "Redis Chat Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryRedisChat",
+      "typeVersion": 1.3,
+      "position": [700, 520]
+    },
+    {
+      "parameters": {
+        "name": "buscar_base_conhecimento",
+        "description": "Busca solucoes na base de conhecimento interna do GLPI. Use quando o usuario descreve um problema que pode ter solucao documentada.",
+        "method": "GET",
+        "url": "={{ $env.GLPI_URL }}/apirest.php/search/KnowledgebaseItem",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "App-Token", "value": "={{ $env.GLPI_APP_TOKEN }}" },
+            { "name": "Authorization", "value": "user_token {{ $env.GLPI_USER_TOKEN }}" }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "search", "value": "={{ /*n8n-auto-generated-fromAI-override*/ $fromAI('query', 'Texto da busca', 'string') }}" },
+            { "name": "range", "value": "0-4" }
+          ]
+        }
+      },
+      "id": "node-tool-kb",
+      "name": "Tool: Buscar KB",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [820, 520]
+    },
+    {
+      "parameters": {
+        "name": "listar_categorias",
+        "description": "Lista as categorias de chamados disponiveis no GLPI para identificar a categoria correta.",
+        "method": "GET",
+        "url": "={{ $env.GLPI_URL }}/apirest.php/ITILCategory",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "App-Token", "value": "={{ $env.GLPI_APP_TOKEN }}" },
+            { "name": "Authorization", "value": "user_token {{ $env.GLPI_USER_TOKEN }}" }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "range", "value": "0-49" }
+          ]
+        }
+      },
+      "id": "node-tool-categories",
+      "name": "Tool: Listar Categorias",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [940, 520]
+    },
+    {
+      "parameters": {
+        "name": "criar_chamado",
+        "description": "Cria um chamado no GLPI. Use somente quando tiver: titulo, descricao, tipo (1=Incidente, 2=Requisicao) e categoria_id.",
+        "method": "POST",
+        "url": "={{ $env.GLPI_URL }}/apirest.php/Ticket",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "App-Token", "value": "={{ $env.GLPI_APP_TOKEN }}" },
+            { "name": "Authorization", "value": "user_token {{ $env.GLPI_USER_TOKEN }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyContentType": "json",
+        "jsonBody": "={{ JSON.stringify({ input: { name: $fromAI('titulo','Titulo do chamado','string'), content: $fromAI('descricao','Descricao detalhada','string') + '\\n\\n---\\nAbertura via WhatsApp', type: parseInt($fromAI('tipo','1 para Incidente ou 2 para Requisicao','string')), itilcategories_id: parseInt($fromAI('categoria_id','ID da categoria','string') || '0'), urgency: parseInt($fromAI('urgencia','1=Muito Alta a 5=Muito Baixa, use 3 para Media','string') || '3'), status: 1 } }) }}"
+      },
+      "id": "node-tool-ticket",
+      "name": "Tool: Criar Chamado",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [1060, 520]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.EVOLUTION_API_URL }}/message/sendText/{{ $env.EVOLUTION_INSTANCE }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.EVOLUTION_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "number", "value": "={{ $('Normalizar Mensagem').item.json.sessionId }}" },
+            { "name": "text", "value": "={{ $json.output }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-send",
+      "name": "Enviar Resposta WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ok\" }",
+        "options": {}
+      },
+      "id": "node-respond",
+      "name": "Resposta Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1180, 300]
+    }
+  ],
+  "connections": {
+    "Webhook WhatsApp": { "main": [[{ "node": "Normalizar Mensagem", "type": "main", "index": 0 }]] },
+    "Normalizar Mensagem": { "main": [[{ "node": "AI Agent - Lia", "type": "main", "index": 0 }]] },
+    "AI Agent - Lia": { "main": [[{ "node": "Enviar Resposta WhatsApp", "type": "main", "index": 0 }]] },
+    "Enviar Resposta WhatsApp": { "main": [[{ "node": "Resposta Webhook", "type": "main", "index": 0 }]] },
+    "Ollama Chat Model": { "ai_languageModel": [[{ "node": "AI Agent - Lia", "type": "ai_languageModel", "index": 0 }]] },
+    "Redis Chat Memory": { "ai_memory": [[{ "node": "AI Agent - Lia", "type": "ai_memory", "index": 0 }]] },
+    "Tool: Buscar KB": { "ai_tool": [[{ "node": "AI Agent - Lia", "type": "ai_tool", "index": 0 }]] },
+    "Tool: Listar Categorias": { "ai_tool": [[{ "node": "AI Agent - Lia", "type": "ai_tool", "index": 1 }]] },
+    "Tool: Criar Chamado": { "ai_tool": [[{ "node": "AI Agent - Lia", "type": "ai_tool", "index": 2 }]] }
+  },
+  "settings": { "executionOrder": "v1", "saveManualExecutions": true },
+  "meta": { "templateCredsSetupCompleted": false, "instanceId": "" },
+  "pinData": {},
+  "tags": [{"name": "GLPI"}, {"name": "WhatsApp"}, {"name": "AI"}]
+}
